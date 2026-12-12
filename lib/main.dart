@@ -9,7 +9,9 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:meldcalc/models/meld_calculator.dart';
 import 'package:meldcalc/services/mmat_data_service.dart';
+import 'package:meldcalc/services/review_prompt_service.dart';
 import 'package:meldcalc/views/mmat_heatmap_view.dart';
+import 'package:meldcalc/widgets/review_prompt_dialog.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -27,7 +29,8 @@ Future<void> main() async {
 
 class MyApp extends StatefulWidget {
   final Upgrader? upgrader;
-  const MyApp({super.key, this.upgrader});
+  final ReviewPromptService? reviewPromptService;
+  const MyApp({super.key, this.upgrader, this.reviewPromptService});
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -91,22 +94,32 @@ class _MyAppState extends State<MyApp> {
         barrierDismissible: true,
         showLater: true,
         showIgnore: true,
-        child: const MyHomePage(title: 'MELD 3.0 Calculator'),
+        child: MyHomePage(
+          title: 'MELD 3.0 Calculator',
+          reviewPromptService: widget.reviewPromptService,
+        ),
       ),
     );
   }
 }
 
 class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
+  const MyHomePage({
+    super.key,
+    required this.title,
+    this.reviewPromptService,
+  });
   final String title;
+  final ReviewPromptService? reviewPromptService;
 
   @override
   _MyHomePageState createState() => _MyHomePageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
+class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   Timer? inactivityTimer;
+  late final ReviewPromptService _reviewPromptService;
+  bool _reviewPromptVisible = false;
 
   /// Installed app version (CFBundleShortVersionString / versionName), read at
   /// runtime so the UI never drifts from pubspec.yaml. Empty until loaded.
@@ -170,10 +183,50 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _reviewPromptService = widget.reviewPromptService ??
+        ReviewPromptService(
+          urlLauncher: (uri) =>
+              launchUrl(uri, mode: LaunchMode.externalApplication),
+        );
     _setupListeners();
     _calculateMELD();
     _loadAppVersion();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimerIfNeeded());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _runStartupPrompts());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _reviewPromptService.recordPaused();
+    } else if (state == AppLifecycleState.resumed) {
+      _handleAppResumed();
+    }
+  }
+
+  Future<void> _handleAppResumed() async {
+    final shouldPrompt = await _reviewPromptService.recordResumedIfElapsed();
+    if (shouldPrompt && mounted) {
+      await _presentReviewPrompt();
+    }
+  }
+
+  Future<void> _runStartupPrompts() async {
+    final disclaimerShownNow = await _showDisclaimerIfNeeded();
+    final shouldPromptReview = await _reviewPromptService.recordUse();
+    if (!disclaimerShownNow && shouldPromptReview && mounted) {
+      await _presentReviewPrompt();
+    }
+  }
+
+  Future<void> _presentReviewPrompt() async {
+    if (_reviewPromptVisible || !mounted) return;
+    _reviewPromptVisible = true;
+    try {
+      await showReviewPromptFlow(context, service: _reviewPromptService);
+    } finally {
+      _reviewPromptVisible = false;
+    }
   }
 
   Future<void> _loadAppVersion() async {
@@ -196,12 +249,12 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  Future<void> _showDisclaimerIfNeeded() async {
+  Future<bool> _showDisclaimerIfNeeded() async {
     final prefs = await SharedPreferences.getInstance();
     final shown = prefs.getBool('disclaimer_shown') ?? false;
     if (!shown && mounted) {
       await prefs.setBool('disclaimer_shown', true);
-      if (!mounted) return;
+      if (!mounted) return false;
       showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -234,7 +287,9 @@ class _MyHomePageState extends State<MyHomePage> {
           );
         },
       );
+      return true;
     }
+    return false;
   }
 
   void _setupListeners() {
@@ -354,6 +409,7 @@ class _MyHomePageState extends State<MyHomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     inactivityTimer?.cancel();
     myControllerNa.dispose();
     myControllerINR.dispose();
