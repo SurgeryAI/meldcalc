@@ -15,9 +15,15 @@ void main() {
     // Verify app bar title
     expect(find.text('Regional MMaT Heatmap'), findsOneWidget);
 
-    // Verify search, layer selector, and info action icons
+    // Verify search and info actions in the app bar
     expect(find.byIcon(Icons.search), findsOneWidget);
-    expect(find.byIcon(Icons.layers_outlined), findsOneWidget);
     expect(find.byIcon(Icons.info_outline), findsOneWidget);
+
+    // The map-layers button sits in the map's button column, which appears
+    // once the dataset has loaded.
+    for (var i = 0; i < 20 && find.byIcon(Icons.layers_outlined).evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byIcon(Icons.layers_outlined), findsOneWidget);
   });
 }

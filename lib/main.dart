@@ -244,7 +244,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => const MmatHeatmapView(),
+        // The last calculated MELD 3.0 colors the user's location dot.
+        builder: (_) => MmatHeatmapView(meldScore: meld3),
       ),
     );
   }
@@ -549,67 +550,53 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             child: Row(
               children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF007AFF).withAlpha(20),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      CupertinoIcons.map_fill,
-                      color: Color(0xFF007AFF),
-                      size: 22,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 14),
+                // Title gets the full width on line one; the map icon sits
+                // beside the description on line two.
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      const Text(
+                        'MMaT Allocation Heatmap',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 6),
                       Row(
                         children: [
-                          const Expanded(
-                            child: Text(
-                              'MMaT Allocation Heatmap',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
+                          Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF007AFF).withAlpha(20),
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                            child: const Center(
+                              child: Icon(
+                                CupertinoIcons.map_fill,
+                                color: Color(0xFF007AFF),
+                                size: 16,
                               ),
-                              maxLines: 1,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Explore regional Median MELD at Transplant scores & 150 NM allocation cohorts.',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: cs.onSurfaceVariant,
+                                height: 1.25,
+                              ),
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF007AFF).withAlpha(16),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: const Text(
-                              'Interactive',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF007AFF),
-                              ),
-                            ),
-                          ),
                         ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'Explore regional Median MELD at Transplant scores & 150 NM allocation cohorts.',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: cs.onSurfaceVariant,
-                          height: 1.25,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),

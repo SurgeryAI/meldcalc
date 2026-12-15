@@ -111,7 +111,7 @@ void main() {
 
     // Verify the card acts as a clean link to the MMaT Allocation Heatmap
     expect(find.text('MMaT Allocation Heatmap'), findsOneWidget);
-    expect(find.text('Interactive'), findsOneWidget);
+    expect(find.text('Interactive'), findsNothing);
 
     // Verify there is no donor hospital entry or selection on the card
     expect(find.textContaining('Enter or select donor hospital'), findsNothing);

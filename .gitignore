@@ -70,3 +70,6 @@
 !**/ios/**/default.pbxuser
 !**/ios/**/default.perspectivev3
 !/packages/flutter_tools/test/data/dart_dependencies_test/**/.packages
+
+# OPTN MMaT source PDFs cached by scripts/build_mmat_history.py
+/data/mmat_pdfs/

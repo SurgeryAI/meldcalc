@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
@@ -120,6 +121,36 @@ class MmatLocationGroup {
     required this.representativeScore,
     required this.hospitals,
   });
+
+  /// Stable identity for this map location, shared across cohorts so the same
+  /// donor-hospital cluster can be compared over time.
+  String get key => keyFor(latitude, longitude);
+
+  static String keyFor(double latitude, double longitude) =>
+      '${latitude.toStringAsFixed(3)},${longitude.toStringAsFixed(3)}';
+
+  /// Groups hospitals that share a coordinate into one map location whose
+  /// representative score is the (upper) median of its hospitals' MMaT.
+  static List<MmatLocationGroup> groupByLocation(List<MmatHospital> hospitals) {
+    final map = <String, List<MmatHospital>>{};
+    for (final h in hospitals) {
+      map.putIfAbsent(keyFor(h.latitude, h.longitude), () => []).add(h);
+    }
+    final groups = <MmatLocationGroup>[];
+    map.forEach((_, list) {
+      final scores = list.map((e) => e.medianMeld).toList()..sort();
+      final first = list.first;
+      groups.add(MmatLocationGroup(
+        city: first.city,
+        state: first.state,
+        latitude: first.latitude,
+        longitude: first.longitude,
+        representativeScore: scores[scores.length ~/ 2],
+        hospitals: list,
+      ));
+    });
+    return groups;
+  }
 }
 
 /// Service class responsible for parsing OPTN MMaT CSV data, resolving coordinates,
@@ -140,6 +171,10 @@ class MmatDataService {
   List<MmatLocationGroup>? _cachedGroups;
   MmatManifest? _activeManifest;
   bool _isLiveSynced = false;
+  Future<MmatTimeline>? _timelineFuture;
+
+  /// Bundled multi-cohort history built by scripts/build_mmat_history.py.
+  static const String historicalAssetPath = 'assets/mmat_historical_data.csv';
 
   /// Active cohort begin date (e.g. "09/01/2025").
   String get cohortBeginDate {
@@ -172,6 +207,20 @@ class MmatDataService {
 
   /// Active cohort version tag (e.g. "2025.09").
   String get activeCohortVersion => _activeManifest?.cohortVersion ?? '2025.09';
+
+  /// `Cohort_Date` (`YYYY-MM`) of the dataset the app treats as in effect:
+  /// the cached over-the-air CSV if present, otherwise the bundled
+  /// `mmat_data.csv`. Derived from the loaded rows when available (falling
+  /// back to the manifest), so it always names the same cohort that
+  /// [loadTimeline] merges in from [loadHospitals]. This can be older than
+  /// the newest bundled history cohort if a stale OTA cache is in use.
+  String? get activeCohortDate {
+    final hospitals = _cachedHospitals;
+    final end = (hospitals != null && hospitals.isNotEmpty)
+        ? hospitals.first.cohortEndDate
+        : _activeManifest?.cohortEndDate;
+    return end == null ? null : MmatCohort.cohortDateForEndDate(end);
+  }
 
   /// Whether active data is running from an updated remote cache rather than bundled initial asset.
   bool get isLiveSynced => _isLiveSynced;
@@ -261,6 +310,10 @@ class MmatDataService {
 
     _cachedHospitals = hospitals;
     _buildGroups(hospitals);
+    // A forced reload (OTA sync, cache reset) may change the active cohort,
+    // which the timeline merges in; rebuild it on next request.
+    if (forceReload) _timelineFuture = null;
+
 
     return hospitals;
   }
@@ -452,29 +505,7 @@ class MmatDataService {
   }
 
   void _buildGroups(List<MmatHospital> hospitals) {
-    final map = <String, List<MmatHospital>>{};
-    for (final h in hospitals) {
-      final key = '${h.latitude.toStringAsFixed(3)},${h.longitude.toStringAsFixed(3)}';
-      map.putIfAbsent(key, () => []).add(h);
-    }
-
-    final groups = <MmatLocationGroup>[];
-    map.forEach((_, list) {
-      if (list.isEmpty) return;
-      final scores = list.map((e) => e.medianMeld).toList()..sort();
-      final medianScore = scores[scores.length ~/ 2];
-      final first = list.first;
-      groups.add(MmatLocationGroup(
-        city: first.city,
-        state: first.state,
-        latitude: first.latitude,
-        longitude: first.longitude,
-        representativeScore: medianScore,
-        hospitals: list,
-      ));
-    });
-
-    _cachedGroups = groups;
+    _cachedGroups = MmatLocationGroup.groupByLocation(hospitals);
   }
 
   /// Returns geographically aggregated hospital groups for efficient map rendering.
@@ -484,6 +515,54 @@ class MmatDataService {
     }
     await loadHospitals(forceReload: forceReload);
     return _cachedGroups ?? [];
+  }
+
+  /// Loads every published MMaT cohort, grouped by `Cohort_Date`, for the
+  /// heatmap "time machine".
+  ///
+  /// The ~6 MB, ~60k-row history CSV is parsed and grouped on a background
+  /// isolate, so the UI thread never stalls. The result is cached; concurrent callers
+  /// share one load. If an over-the-air sync has delivered a cohort newer
+  /// than the bundled history, it is appended so the timeline always ends at
+  /// the scores currently in effect.
+  Future<MmatTimeline> loadTimeline({bool forceReload = false}) {
+    final pending = _timelineFuture;
+    if (!forceReload && pending != null) return pending;
+    final future = _buildTimeline();
+    _timelineFuture = future;
+    // A failed load must not be cached forever; allow a retry next time.
+    unawaited(future.then<void>((_) {}, onError: (Object _) {
+      if (identical(_timelineFuture, future)) _timelineFuture = null;
+    }));
+    return future;
+  }
+
+  Future<MmatTimeline> _buildTimeline() async {
+    final csvString = await rootBundle.loadString(historicalAssetPath);
+    // compute() runs the parse on a background isolate and hands the result
+    // back via Isolate.exit, so the parsed cohorts are not copied again.
+    final cohorts = [
+      ...await compute(parseHistoricalMmatCsv, csvString,
+          debugLabel: 'parseHistoricalMmatCsv'),
+    ];
+
+    final current = await loadHospitals();
+    if (current.isNotEmpty) {
+      // The CSV's Cohort_Date column is authoritative for historical cohorts;
+      // only the active cohort's date is derived here, from its end date.
+      final date = activeCohortDate;
+      if (date != null) {
+        final i = cohorts.indexWhere((c) => c.cohortDate == date);
+        if (i == -1) {
+          cohorts.add(MmatCohort.fromHospitals(date, current));
+        } else if (_isLiveSynced) {
+          // A live sync is authoritative for the cohort it covers.
+          cohorts[i] = MmatCohort.fromHospitals(date, current);
+        }
+        cohorts.sort((a, b) => a.cohortDate.compareTo(b.cohortDate));
+      }
+    }
+    return MmatTimeline(cohorts);
   }
 
   /// Calculates min, max, and average MMaT scores across the dataset.
@@ -513,4 +592,195 @@ class MmatDataService {
     }
     return null;
   }
+}
+
+
+/// One OPTN MMaT publication: the donor-hospital scores computed from a
+/// 365-day transplant cohort and put into effect the following month.
+@immutable
+class MmatCohort {
+  /// Month the scores took effect, `YYYY-MM` (e.g. `2026-09`): normally the
+  /// month after [endDate]. For bundled history this comes from the CSV's
+  /// `Cohort_Date` column, which is authoritative (see
+  /// [cohortDateForEndDate] for the one exception).
+  final String cohortDate;
+
+  /// First day of the 365-day transplant cohort, `MM/DD/YYYY`.
+  final String beginDate;
+
+  /// Last day of the 365-day transplant cohort, `MM/DD/YYYY`.
+  final String endDate;
+
+  final List<MmatHospital> hospitals;
+  final List<MmatLocationGroup> groups;
+
+  /// [groups] indexed by [MmatLocationGroup.key].
+  final Map<String, MmatLocationGroup> groupsByKey;
+
+  /// Mean of donor-hospital MMaT scores.
+  final double meanScore;
+
+  /// Median of donor-hospital MMaT scores.
+  final int medianScore;
+
+  const MmatCohort._({
+    required this.cohortDate,
+    required this.beginDate,
+    required this.endDate,
+    required this.hospitals,
+    required this.groups,
+    required this.groupsByKey,
+    required this.meanScore,
+    required this.medianScore,
+  });
+
+  factory MmatCohort.fromHospitals(String cohortDate, List<MmatHospital> hospitals) {
+    final groups = MmatLocationGroup.groupByLocation(hospitals);
+    final scores = hospitals.map((h) => h.medianMeld).toList()..sort();
+    final total = scores.fold<int>(0, (a, b) => a + b);
+    return MmatCohort._(
+      cohortDate: cohortDate,
+      beginDate: hospitals.isEmpty ? '' : hospitals.first.cohortBeginDate,
+      endDate: hospitals.isEmpty ? '' : hospitals.first.cohortEndDate,
+      hospitals: List.unmodifiable(hospitals),
+      groups: List.unmodifiable(groups),
+      // Not wrapped in Map.unmodifiable: that would copy every entry again,
+      // and the field is only ever read.
+      groupsByKey: {for (final g in groups) g.key: g},
+      meanScore: scores.isEmpty ? 0.0 : total / scores.length,
+      medianScore: scores.isEmpty ? 0 : scores[scores.length ~/ 2],
+    );
+  }
+
+  static const List<String> _monthsShort = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  static const List<String> _monthsLong = [
+    'January', 'February', 'March', 'April', 'May', 'June', 'July',
+    'August', 'September', 'October', 'November', 'December',
+  ];
+
+  int get _year => int.parse(cohortDate.substring(0, 4));
+  int get _month => int.parse(cohortDate.substring(5, 7));
+
+  /// Compact label for selectors, e.g. `Sep ’26`.
+  String get shortLabel =>
+      '${_monthsShort[_month - 1]} ’${cohortDate.substring(2, 4)}';
+
+  /// Full label, e.g. `September 2026`.
+  String get longLabel => '${_monthsLong[_month - 1]} $_year';
+
+  /// Mirrors `EFFECTIVE_DATE_OVERRIDES` in scripts/build_mmat_history.py.
+  /// OPTN began calculating MMaT around the donor hospital on 2022-06-28, so
+  /// the first such table (cohort ending 02/28/2022) took effect in June 2022
+  /// rather than the month after its cohort ended.
+  static const Map<String, String> _effectiveDateOverrides = {
+    '02/28/2022': '2022-06',
+  };
+
+  /// `08/31/2026` → `2026-09`. Returns null if [endDate] is malformed.
+  static String? cohortDateForEndDate(String endDate) {
+    final override = _effectiveDateOverrides[endDate.trim()];
+    if (override != null) return override;
+    final parts = endDate.split('/');
+    if (parts.length != 3) return null;
+    final m = int.tryParse(parts[0]);
+    final d = int.tryParse(parts[1]);
+    final y = int.tryParse(parts[2]);
+    if (m == null || d == null || y == null) return null;
+    final next = DateTime.utc(y, m, d).add(const Duration(days: 1));
+    return '${next.year.toString().padLeft(4, '0')}-${next.month.toString().padLeft(2, '0')}';
+  }
+}
+
+/// All available cohorts in chronological order, with O(1) lookup by date.
+@immutable
+class MmatTimeline {
+  /// Oldest first.
+  final List<MmatCohort> cohorts;
+  final Map<String, MmatCohort> _byDate;
+
+  MmatTimeline(List<MmatCohort> cohorts)
+      : cohorts = List.unmodifiable(cohorts),
+        _byDate = {for (final c in cohorts) c.cohortDate: c};
+
+  bool get isEmpty => cohorts.isEmpty;
+  int get length => cohorts.length;
+  MmatCohort get latest => cohorts.last;
+  List<String> get cohortDates => [for (final c in cohorts) c.cohortDate];
+
+  /// The cohort that took effect in [cohortDate] (`YYYY-MM`), if published.
+  MmatCohort? operator [](String cohortDate) => _byDate[cohortDate];
+
+  /// The cohort published immediately before [cohort], if any.
+  MmatCohort? previousOf(MmatCohort cohort) {
+    final i = cohorts.indexOf(cohort);
+    return i > 0 ? cohorts[i - 1] : null;
+  }
+
+  /// Representative MMaT at one map location in every cohort (null where the
+  /// location had no donor hospital in that cohort).
+  List<({MmatCohort cohort, int? score})> historyAt(String locationKey) => [
+        for (final c in cohorts)
+          (cohort: c, score: c.groupsByKey[locationKey]?.representativeScore),
+      ];
+}
+
+/// Parses `assets/mmat_historical_data.csv` into cohorts sorted by date.
+///
+/// Top-level so it can run on a background isolate via [compute]. Columns are
+/// located by header name, so column order in the CSV is not significant.
+/// Rows without coordinates or with an implausible score are skipped.
+List<MmatCohort> parseHistoricalMmatCsv(String csvString) {
+  final rows = Csv(dynamicTyping: false).decode(csvString);
+  if (rows.isEmpty) return const [];
+
+  final header = [for (final h in rows.first) h.toString().trim()];
+  int col(String name) {
+    final i = header.indexOf(name);
+    if (i == -1) throw FormatException('MMaT history CSV is missing column "$name"');
+    return i;
+  }
+
+  final cDate = col('Cohort_Date');
+  final cState = col('state');
+  final cCity = col('city');
+  final cCode = col('donor_hospital_code');
+  final cName = col('donor_hospital_name');
+  final cScore = col('median_meld');
+  final cBegin = col('cohort_begin_date');
+  final cEnd = col('cohort_end_date');
+  final cLat = col('latitude');
+  final cLng = col('longitude');
+  final minLen = [cDate, cState, cCity, cCode, cName, cScore, cBegin, cEnd, cLat, cLng]
+          .reduce(max) +
+      1;
+
+  final byDate = <String, List<MmatHospital>>{};
+  for (var i = 1; i < rows.length; i++) {
+    final r = rows[i];
+    if (r.length < minLen) continue;
+    final score = int.tryParse(r[cScore].toString().trim());
+    final lat = double.tryParse(r[cLat].toString().trim());
+    final lng = double.tryParse(r[cLng].toString().trim());
+    final date = r[cDate].toString().trim();
+    if (score == null || score < 6 || score > 40 || lat == null || lng == null || date.length != 7) {
+      continue;
+    }
+    byDate.putIfAbsent(date, () => []).add(MmatHospital(
+          state: r[cState].toString().trim().toUpperCase(),
+          city: r[cCity].toString().trim(),
+          code: r[cCode].toString().trim(),
+          name: r[cName].toString().trim(),
+          medianMeld: score,
+          cohortBeginDate: r[cBegin].toString().trim(),
+          cohortEndDate: r[cEnd].toString().trim(),
+          latitude: lat,
+          longitude: lng,
+        ));
+  }
+
+  final dates = byDate.keys.toList()..sort();
+  return [for (final d in dates) MmatCohort.fromHospitals(d, byDate[d]!)];
 }
