@@ -489,6 +489,9 @@ def main() -> int:
     ap.add_argument("--pdf-dir", default=None, help="PDF cache (default: <repo>/data/mmat_pdfs)")
     ap.add_argument("--offline", action="store_true", help="skip scraping/downloading; use cached PDFs")
     ap.add_argument("--geocode", action="store_true", help="geocode cities missing from mmat_coordinates.json")
+    ap.add_argument("--extra-url", default="", help="optional extra OPTN PDF URL to download and include")
+    ap.add_argument("--update-active", action="store_true",
+                    help="sync assets/mmat_data.csv and assets/mmat_manifest.json when the newest cohort changes")
     args = ap.parse_args()
 
     root = os.path.abspath(args.repo_root)
@@ -509,6 +512,9 @@ def main() -> int:
         log("[!] requests/bs4 not installed; using cached PDFs only.")
     else:
         urls = discover_pdf_urls(session)
+        extra_url = (args.extra_url or "").strip()
+        if extra_url and extra_url not in urls:
+            urls.append(extra_url)
         log(f"[*] {len(urls)} MMaT PDF link(s) found; syncing cache at {pdf_dir}")
         download_pdfs(session, urls, pdf_dir)
 
@@ -664,7 +670,48 @@ def main() -> int:
         f" ({os.path.getsize(out_csv) / 1e6:.2f} MB; {no_ll} row(s) without coordinates)")
 
     newest = max(cohorts)
-    check_against_active(cohorts[newest]["rows"], newest, os.path.join(assets, "mmat_data.csv"))
+    active_csv = os.path.join(assets, "mmat_data.csv")
+    matches_active = check_against_active(cohorts[newest]["rows"], newest, active_csv)
+    if args.update_active and not matches_active:
+        c = cohorts[newest]
+        active_fields = [
+            "state",
+            "city",
+            "donor_hospital_code",
+            "donor_hospital_name",
+            "median_meld",
+            "cohort_begin_date",
+            "cohort_end_date",
+        ]
+        active_rows = sorted(
+            c["rows"],
+            key=lambda r: (r["state"], r["city"].lower(), r["donor_hospital_code"]),
+        )
+        tmp_active = active_csv + ".part"
+        with open(tmp_active, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=active_fields)
+            w.writeheader()
+            w.writerows(active_rows)
+        os.replace(tmp_active, active_csv)
+
+        manifest_path = os.path.join(assets, "mmat_manifest.json")
+        manifest = {
+            "cohort_version": newest.replace("-", "."),
+            "cohort_begin_date": c["begin"],
+            "cohort_end_date": c["end"],
+            "donor_hospital_count": len(active_rows),
+            "manifest_url": "https://raw.githubusercontent.com/SurgeryAI/meldcalc/main/assets/mmat_manifest.json",
+            "csv_url": "https://raw.githubusercontent.com/SurgeryAI/meldcalc/main/assets/mmat_data.csv",
+            "coordinates_url": "https://raw.githubusercontent.com/SurgeryAI/meldcalc/main/assets/mmat_coordinates.json",
+            "last_updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        tmp_manifest = manifest_path + ".part"
+        with open(tmp_manifest, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_manifest, manifest_path)
+        log(f"[✓] Synced active dataset {os.path.basename(active_csv)} and {os.path.basename(manifest_path)} "
+            f"to cohort {newest} ({len(active_rows):,} hospitals)")
     return 0
 
 

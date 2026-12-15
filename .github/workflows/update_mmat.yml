@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       optn_url:
-        description: 'URL to new OPTN MMaT PDF or CSV release file (e.g. from optn.transplant.hrsa.gov)'
+        description: 'Optional direct URL to a new OPTN MMaT PDF report (e.g. from hrsa.gov)'
         required: false
         default: ''
 
@@ -26,31 +26,31 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y poppler-utils
+      - name: Install Python dependencies
+        run: python3 -m pip install --upgrade pip pdfplumber requests beautifulsoup4
 
-      - name: Run MMaT Ingestion & Validation
+      - name: Restore cached OPTN MMaT PDFs
+        uses: actions/cache@v4
+        with:
+          path: data/mmat_pdfs
+          key: optn-mmat-pdfs-${{ github.run_id }}
+          restore-keys: |
+            optn-mmat-pdfs-
+
+      - name: Scrape HRSA/OPTN, Rebuild History, and Sync Active Dataset
+        env:
+          OPTN_URL: ${{ github.event.inputs.optn_url }}
         run: |
-          if [ -n "${{ github.event.inputs.optn_url }}" ]; then
-            python3 scripts/update_mmat.py --input "${{ github.event.inputs.optn_url }}"
+          if [ -n "$OPTN_URL" ]; then
+            python3 scripts/build_mmat_history.py --geocode --update-active --extra-url "$OPTN_URL"
           else
-            echo "Searching for local pdf in repository root..."
-            PDF_FILE=$(ls *.pdf 2>/dev/null | head -n 1)
-            if [ -n "$PDF_FILE" ]; then
-              python3 scripts/update_mmat.py --input "$PDF_FILE"
-            else
-              echo "Checking OPTN public portal for latest report..."
-              # Fallback to direct script invocation with remote fetch if configured
-              python3 scripts/update_mmat.py --input "https://optn.transplant.hrsa.gov/data/view-data-reports/national-data/" || exit 0
-            fi
+            python3 scripts/build_mmat_history.py --geocode --update-active
           fi
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.41.x'
+          flutter-version: '3.47.x'
           channel: 'stable'
           cache: true
 
@@ -63,6 +63,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add assets/mmat_data.csv assets/mmat_coordinates.json assets/mmat_manifest.json
-          git commit -m "chore(data): update OPTN MMaT cohort dataset and manifest" || echo "No data changes detected"
-          git push origin main
+          git add assets/mmat_data.csv assets/mmat_historical_data.csv assets/mmat_coordinates.json assets/mmat_manifest.json
+          if git diff --cached --quiet; then
+            echo "No MMaT data changes detected."
+          else
+            git commit -m "chore(data): update OPTN MMaT cohort dataset, history, and manifest"
+            git push origin main
+          fi
