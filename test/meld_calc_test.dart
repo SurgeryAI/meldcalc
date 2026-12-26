@@ -65,7 +65,7 @@ void main() {
       female: true,
       expectedMeld: 38,
       expectedNaMeld: 39,
-      expectedMeld3: 43,
+      expectedMeld3: 40,
     );
 
     // ────────────────────────────────────────────────
@@ -98,7 +98,7 @@ void main() {
       'Test 6: High Cr (capped), Male',
       cr: 8.0, inr: 2.0, tb: 5.0, na: 128, alb: 2.5,
       expectedMeld: 34,
-      expectedNaMeld: 35,
+      expectedNaMeld: 36,
       expectedMeld3: 36,
     );
 
@@ -141,21 +141,50 @@ void main() {
     });
 
     // ────────────────────────────────────────────────
-    // Test 10: Non-finite inputs safety (NaN / Infinity)
+    // Test 10: Reject invalid inputs
     // ────────────────────────────────────────────────
-    test('Test 10: Safe fallback on NaN and Infinity', () {
+    test('Reject invalid labs instead of substituting normal values', () {
+      for (final bad in [0.0, -1.0, double.nan, double.infinity]) {
+        expect(() => MeldCalculator.calculate(
+          cr: bad, inr: 1, tb: 1, na: 140, alb: 3.5, dialysis: true,
+        ), throwsArgumentError);
+      }
+    });
+
+    test('Historical sodium adjustment starts at rounded MELD 12', () {
+      MeldResult score(double cr) => MeldCalculator.calculate(
+          cr: cr, inr: 1, tb: 1, na: 125, alb: 3.5);
+      expect(score(1).nameld, 6);
+      expect(score(1.69).meld, 11);
+      expect(score(1.69).nameld, 11);
+      expect(score(1.71).meld, 12);
+      expect(score(1.71).nameld, 23);
+    });
+
+    test('Kim supplement survival equation at MELD 14 and 26', () {
+      final low = MeldCalculator.calculate(
+          cr: 1, inr: 1.4, tb: 2.5, na: 137, alb: 3.2);
+      expect(low.meld3, 14);
+      expect(low.survival30, closeTo(99.352, .001));
+      expect(low.survival60, closeTo(98.731, .001));
+      expect(low.survival90, closeTo(98.137, .001));
+      final high = MeldCalculator.calculate(
+          cr: 1.5, inr: 1.8, tb: 5.7, na: 133, alb: 2.7);
+      expect(high.meld3, 26);
+      expect(high.mortality30, closeTo(5.290, .001));
+      expect(high.mortality60, closeTo(10.132, .001));
+      expect(high.mortality90, closeTo(14.554, .001));
+    });
+
+    test('Allocation ceiling leaves the survival model score uncapped', () {
       final r = MeldCalculator.calculate(
-        cr: double.nan,
-        inr: double.infinity,
-        tb: double.negativeInfinity,
-        na: double.nan,
-        alb: double.nan,
-      );
-      expect(r.meld, greaterThanOrEqualTo(6));
-      expect(r.meld3, greaterThanOrEqualTo(6));
-      expect(r.survival30.isFinite, isTrue);
-      expect(r.survival60.isFinite, isTrue);
-      expect(r.survival90.isFinite, isTrue);
+          cr: 3, inr: 3, tb: 10, na: 125, alb: 2, female: true);
+      expect(r.meld3, 40);
+      expect(r.meld3Double.round(), 43);
+      expect(r.survival90, closeTo(4.131, .001));
+      final extreme = MeldCalculator.calculate(
+          cr: 4, inr: 5, tb: 30, na: 125, alb: 2);
+      expect([extreme.meld, extreme.nameld, extreme.meld3], [40, 40, 40]);
     });
   });
 }

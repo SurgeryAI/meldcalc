@@ -117,7 +117,7 @@ class MyHomePage extends StatefulWidget {
 }
 
 class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
-  Timer? inactivityTimer;
+
   late final ReviewPromptService _reviewPromptService;
   bool _reviewPromptVisible = false;
 
@@ -126,27 +126,19 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   String _appVersion = '';
 
   // Results calculated via MeldCalculator model
-  MeldResult _result = const MeldResult(
-    meld: 0,
-    nameld: 0,
-    meld3: 0,
-    meldDouble: 0,
-    meld3Double: 0,
-    survival30: 0,
-    survival60: 0,
-    survival90: 0,
-  );
+  MeldResult? _result;
+  String? _inputError;
+  String? _unusual;
+  String? _confirmed;
 
-  int get meld => _result.meld;
-  int get nameld => _result.nameld;
-  int get meld3 => _result.meld3;
-  double get meldDouble => _result.meldDouble;
-  double get meld3Double => _result.meld3Double;
-  double get survival30 => _result.survival30;
-  double get survival60 => _result.survival60;
-  double get survival90 => _result.survival90;
+  late final _labs = [
+    (name: 'Creatinine', controller: myControllerCr, min: 0.5, max: 20.0),
+    (name: 'Bilirubin', controller: myControllerTB, min: 0.1, max: 80.0),
+    (name: 'INR', controller: myControllerINR, min: 0.5, max: 20.0),
+    (name: 'Sodium', controller: myControllerNa, min: 120.0, max: 160.0),
+    (name: 'Albumin', controller: myControllerAlb, min: 1.5, max: 6.0),
+  ];
 
-  // State
   bool dialysis = false;
   bool female = false;
 
@@ -163,13 +155,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   final focusNodeTB = FocusNode();
   final focusNodeCr = FocusNode();
   final focusNodeAlb = FocusNode();
-
-  // Temp values to restore if empty
-  String naTemp = '140';
-  String inrTemp = '1.0';
-  String tbTemp = '1.0';
-  String crTemp = '1.0';
-  String albTemp = '3.5';
 
   // Default values for reset
   static const _defaults = {
@@ -189,7 +174,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
           urlLauncher: (uri) =>
               launchUrl(uri, mode: LaunchMode.externalApplication),
         );
-    _setupListeners();
     _calculateMELD();
     _loadAppVersion();
     WidgetsBinding.instance.addPostFrameCallback((_) => _runStartupPrompts());
@@ -241,11 +225,12 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   void _openMmatMap() {
+    final score = _result?.meld3;
     Navigator.push(
       context,
       MaterialPageRoute(
         // The last calculated MELD 3.0 colors the user's location dot.
-        builder: (_) => MmatHeatmapView(meldScore: meld3),
+        builder: (_) => MmatHeatmapView(meldScore: score),
       ),
     );
   }
@@ -293,81 +278,22 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     return false;
   }
 
-  void _setupListeners() {
-    void onValueChange() {
-      setState(() {
-        _calculateMELD();
-      });
-      _resetInactivityTimer();
-    }
+  Timer? _inactivityTimer;
 
-    myControllerCr.addListener(onValueChange);
-    myControllerNa.addListener(onValueChange);
-    myControllerINR.addListener(onValueChange);
-    myControllerTB.addListener(onValueChange);
-    myControllerAlb.addListener(onValueChange);
-
-    _addFocusBehavior(focusNodeCr, myControllerCr, (val) => crTemp = val, () => crTemp);
-    _addFocusBehavior(focusNodeTB, myControllerTB, (val) => tbTemp = val, () => tbTemp);
-    _addFocusBehavior(focusNodeINR, myControllerINR, (val) => inrTemp = val, () => inrTemp);
-    _addFocusBehavior(focusNodeNa, myControllerNa, (val) => naTemp = val, () => naTemp);
-    _addFocusBehavior(focusNodeAlb, myControllerAlb, (val) => albTemp = val, () => albTemp);
-  }
-
-  void _addFocusBehavior(FocusNode node, TextEditingController controller,
-      Function(String) setTemp, String Function() getTemp) {
-    node.addListener(() {
-      if (node.hasFocus) {
-        setTemp(controller.text);
-        controller.text = '';
-        inactivityTimer?.cancel();
-      } else {
-        final parsed = double.tryParse(controller.text);
-        if (controller.text.isEmpty || parsed == null || !parsed.isFinite) {
-          controller.text = getTemp();
-        } else {
-          setTemp(controller.text);
-        }
-        _startInactivityTimer();
-      }
+  void _onLabChanged(FocusNode node) {
+    _inactivityTimer?.cancel();
+    _inactivityTimer = Timer(const Duration(seconds: 3), () {
+      if (node.hasFocus && _result != null) node.unfocus();
     });
-  }
-
-  void _resetInactivityTimer() {
-    inactivityTimer?.cancel();
-    _startInactivityTimer();
-  }
-
-  void _startInactivityTimer() {
-    inactivityTimer?.cancel();
-    inactivityTimer = Timer(const Duration(milliseconds: 3000), () {
-      if (_isCurrentValueInRange()) {
-        FocusManager.instance.primaryFocus?.unfocus();
-      }
+    setState(() {
+      _confirmed = null;
+      _calculateMELD();
     });
-  }
-
-  bool _isCurrentValueInRange() {
-    final fields = [
-      (node: focusNodeNa, controller: myControllerNa, min: 120.0, max: 160.0),
-      (node: focusNodeCr, controller: myControllerCr, min: 0.5, max: 20.0),
-      (node: focusNodeTB, controller: myControllerTB, min: 0.1, max: 80.0),
-      (node: focusNodeINR, controller: myControllerINR, min: 0.5, max: 20.0),
-      (node: focusNodeAlb, controller: myControllerAlb, min: 1.5, max: 6.0),
-    ];
-    for (final field in fields) {
-      if (field.node.hasFocus) {
-        final value = double.tryParse(field.controller.text);
-        if (value == null) return false;
-        return value >= field.min && value <= field.max;
-      }
-    }
-    // No field is focused: keyboard is already dismissed, nothing to do.
-    return false;
   }
 
   // Feature: reset all fields to defaults
   void _resetValues() {
+    _inactivityTimer?.cancel();
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       dialysis = false;
@@ -377,11 +303,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       myControllerINR.text = _defaults['inr']!;
       myControllerNa.text = _defaults['na']!;
       myControllerAlb.text = _defaults['alb']!;
-      crTemp = _defaults['cr']!;
-      tbTemp = _defaults['tb']!;
-      inrTemp = _defaults['inr']!;
-      naTemp = _defaults['na']!;
-      albTemp = _defaults['alb']!;
+      _confirmed = null;
       _calculateMELD();
     });
   }
@@ -400,18 +322,11 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     );
   }
 
-  // Feature: UNOS-based MELD interpretation badge
-  ({String label, Color color}) _getMeldInterpretation(int score) {
-    if (score < 10) return (label: 'Low', color: const Color(0xFF34C759));
-    if (score < 20) return (label: 'Moderate', color: Colors.orange);
-    if (score < 30) return (label: 'High', color: Colors.deepOrange);
-    return (label: 'Critical', color: Colors.red);
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    inactivityTimer?.cancel();
+
+    _inactivityTimer?.cancel();
     myControllerNa.dispose();
     myControllerINR.dispose();
     myControllerTB.dispose();
@@ -426,21 +341,34 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   void _calculateMELD() {
-    double tryParse(String text, String fallback) {
-      if (text.isEmpty) return double.tryParse(fallback) ?? 1.0;
-      final val = double.tryParse(text);
-      if (val == null || !val.isFinite) {
-        return double.tryParse(fallback) ?? 1.0;
+    _result = null;
+    _inputError = null;
+    _unusual = null;
+    final values = <TextEditingController, double>{};
+    final unusual = <String>[];
+    for (final lab in _labs) {
+      final text = lab.controller.text.trim();
+      final value = double.tryParse(text);
+      if (!RegExp(r'^(?:[0-9]+\.?[0-9]*|\.[0-9]+)$').hasMatch(text) ||
+          value == null || !value.isFinite || value <= 0) {
+        _inputError = 'Enter a positive number for ${lab.name}.';
+        return;
       }
-      return val;
+      if (value < lab.min || value > lab.max) {
+        unusual.add('${lab.name} $text');
+      }
+      values[lab.controller] = value;
     }
-
+    if (unusual.isNotEmpty && unusual.join(', ') != _confirmed) {
+      _unusual = unusual.join(', ');
+      return;
+    }
     _result = MeldCalculator.calculate(
-      cr: tryParse(myControllerCr.text, crTemp),
-      inr: tryParse(myControllerINR.text, inrTemp),
-      tb: tryParse(myControllerTB.text, tbTemp),
-      na: tryParse(myControllerNa.text, naTemp),
-      alb: tryParse(myControllerAlb.text, albTemp),
+      cr: values[myControllerCr]!,
+      inr: values[myControllerINR]!,
+      tb: values[myControllerTB]!,
+      na: values[myControllerNa]!,
+      alb: values[myControllerAlb]!,
       dialysis: dialysis,
       female: female,
     );
@@ -497,17 +425,39 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 2),
+                const Text('Adults aged 18 or older at registration',
+                    textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 4),
                 _buildResultsSection(context),
                 const SizedBox(height: 6),
-                _buildSurvivalSection(context),
+                if (_result case final result?)
+                  _buildSurvivalSection(context, result)
+                else
+                  Column(children: [
+                    Text(_inputError ?? 'Outside the displayed range: $_unusual',
+                        style: TextStyle(color: cs.error),
+                        textAlign: TextAlign.center),
+                    if (_unusual != null)
+                      TextButton(
+                        onPressed: () => setState(() {
+                          _confirmed = _unusual;
+                          _calculateMELD();
+                        }),
+                        child: const Text('Confirm unusual values'),
+                      ),
+                  ]),
                 const SizedBox(height: 6),
+                if (_confirmed != null)
+                  Text('Confirmed outside range: $_confirmed',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: cs.error)),
                 _buildInputSection(context),
                 const SizedBox(height: 8),
                 _buildMmatSection(context),
                 const SizedBox(height: 6),
                 Center(
                   child: Text(
-                    'Calculations adjust based on current clinical standards.',
+                    'Original MELD and MELD-Na are historical scores. MELD 3.0 uses OPTN policy 9.1.D.',
                     style: TextStyle(fontSize: 9, color: cs.onSurfaceVariant.withAlpha(120)),
                     textAlign: TextAlign.center,
                   ),
@@ -621,28 +571,26 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-              child: _buildResultCard(context, 'Orig MELD', meld, Colors.blueGrey)),
+              child: _buildResultCard(context, 'Orig MELD', _result?.meld, Colors.blueGrey)),
           const SizedBox(width: 8),
           Expanded(
-              child: _buildResultCard(context, 'Na-MELD', nameld, Colors.indigo)),
+              child: _buildResultCard(context, 'MELD-Na', _result?.nameld, Colors.indigo)),
           const SizedBox(width: 8),
           Expanded(
               child: _buildResultCard(
-                  context, 'MELD 3.0', meld3, const Color(0xFF007AFF),
-                  showInterpretation: true)),
+                  context, 'MELD 3.0', _result?.meld3, const Color(0xFF007AFF),
+                  allocation: true)),
         ],
       ),
     );
   }
 
   Widget _buildResultCard(
-      BuildContext context, String label, int value, Color color,
-      {bool showInterpretation = false}) {
-    final interpretation =
-        showInterpretation ? _getMeldInterpretation(value) : null;
+      BuildContext context, String label, int? value, Color color,
+      {bool allocation = false}) {
     return GestureDetector(
       // Feature: long-press copies score to clipboard
-      onLongPress: () => _copyToClipboard(context, label, value),
+      onLongPress: value == null ? null : () => _copyToClipboard(context, label, value),
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
         decoration: BoxDecoration(
@@ -670,7 +618,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                value.toString(),
+                value?.toString() ?? '—',
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 22,
@@ -679,8 +627,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            // Feature: UNOS interpretation badge on MELD 3.0 card
-            if (interpretation != null) ...[
+            if (allocation) ...[
               const SizedBox(height: 3),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
@@ -689,7 +636,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(4),
                 ),
                 child: Text(
-                  interpretation.label,
+                  'Allocation',
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 8,
@@ -704,7 +651,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildSurvivalSection(BuildContext context) {
+  Widget _buildSurvivalSection(BuildContext context, MeldResult result) {
     final cs = Theme.of(context).colorScheme;
     final cardColor =
         Theme.of(context).cardTheme.color ?? cs.surfaceContainerLow;
@@ -720,21 +667,23 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
-              'PREDICTED SURVIVAL & MORTALITY (MELD 3.0)',
+              'ESTIMATED WAITLIST SURVIVAL & MORTALITY',
               style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.bold,
                   color: cs.onSurfaceVariant),
             ),
           ),
-          const SizedBox(height: 10),
+          Text('Kim et al. (2021) · Uncapped MELD 3.0 ${result.meld3Double.round()}',
+              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+          const SizedBox(height: 6),
           // Feature: each column shows survival + mortality together
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _buildSurvivalColumn(context, '30-Day', survival30),
-              _buildSurvivalColumn(context, '60-Day', survival60),
-              _buildSurvivalColumn(context, '90-Day', survival90),
+              _buildSurvivalColumn(context, '30-Day', result.survival30),
+              _buildSurvivalColumn(context, '60-Day', result.survival60),
+              _buildSurvivalColumn(context, '90-Day', result.survival90),
             ],
           ),
         ],
@@ -747,13 +696,18 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       BuildContext context, String label, double survival) {
     final cs = Theme.of(context).colorScheme;
     final mortality = 100 - survival;
+    String percent(double value) {
+      if (value < 0.05) return '<0.1%';
+      if (value >= 99.95) return '>99.9%';
+      return '${value.toStringAsFixed(1)}%';
+    }
     return Column(
       children: [
         Text(label,
             style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
         const SizedBox(height: 2),
         Text(
-          '${survival.toStringAsFixed(1)}%',
+          percent(survival),
           style: TextStyle(
             fontSize: 14,
             fontWeight: FontWeight.bold,
@@ -766,7 +720,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 1),
         Text(
-          '${mortality.toStringAsFixed(1)}% mort',
+          '${percent(mortality)} mort',
           style: TextStyle(
             fontSize: 9,
             color: mortality > 50
@@ -796,7 +750,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                   child: _buildToggleItem(
                     context,
                     'Dialysis',
-                    '2x/wk or CRRT',
+                    '≥2 treatments or ≥24 h CVVHD in the 7 days before the creatinine test',
                     dialysis,
                     (val) => setState(() {
                       dialysis = val;
@@ -911,9 +865,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             Text(
               subtitle,
               style: TextStyle(
-                  fontSize: 9, color: cs.onSurfaceVariant.withAlpha(150)),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+                  fontSize: 9, color: cs.onSurfaceVariant),
             ),
           ],
         ),
@@ -953,6 +905,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
           child: TextFormField(
             controller: controller,
             focusNode: node,
+            selectAllOnFocus: true,
+            onChanged: (_) => _onLabChanged(node),
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -1124,7 +1078,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                   const SizedBox(height: 10),
                   _buildReference(
                     cs,
-                    label: 'MELD-Na (Na-MELD)',
+                    label: 'Historical MELD-Na (OPTN policy 9.1.D before July 2023)',
                     citation:
                         'Kim WR, Biggins SW, Kremers WK, et al. '
                         'Hyponatremia and Mortality among Patients on the Liver-Transplant Waiting List. '
@@ -1134,7 +1088,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                   const SizedBox(height: 10),
                   _buildReference(
                     cs,
-                    label: 'MELD 3.0',
+                    label: 'MELD 3.0 and waitlist survival (supplementary tables 4–5)',
                     citation:
                         'Kim WR, Mannalithara A, Heimbach JK, Kamath PS, Asrani SK, '
                         'Biggins SW, Wood NL, Gentry SE, Kwong AJ. '

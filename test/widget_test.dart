@@ -40,11 +40,11 @@ void main() {
 
     // Verify score headers
     expect(find.text('Orig MELD'), findsOneWidget);
-    expect(find.text('Na-MELD'), findsOneWidget);
+    expect(find.text('MELD-Na'), findsOneWidget);
     expect(find.text('MELD 3.0'), findsOneWidget);
 
     // Verify that survival card is present
-    expect(find.textContaining('PREDICTED SURVIVAL'), findsOneWidget);
+    expect(find.textContaining('ESTIMATED WAITLIST'), findsOneWidget);
 
     // Verify that MMaT benchmark section is present
     expect(find.textContaining('MMaT'), findsWidgets);
@@ -54,7 +54,7 @@ void main() {
     expect(find.text('TB mg/dL'), findsOneWidget);
   });
 
-  testWidgets('Invalid input restores previous valid value on blur', (WidgetTester tester) async {
+  testWidgets('Invalid labs block results until corrected or unusual values confirmed', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({'disclaimer_shown': true});
 
     final testUpgrader = Upgrader(
@@ -72,23 +72,28 @@ void main() {
     await tester.pumpWidget(MyApp(upgrader: testUpgrader));
     await tester.pumpAndSettle();
 
-    // Find Creatinine field (initial value 1.0)
-    final crFinder = find.widgetWithText(TextFormField, '1.0').first;
-    expect(crFinder, findsOneWidget);
-
-    // Tap to focus and enter invalid text "."
-    await tester.tap(crFinder);
-    await tester.pump();
-    await tester.enterText(crFinder, '.');
-    await tester.pump();
-
-    // Unfocus by tapping outside the input fields inside the body
+    final field = find.byType(TextFormField).first;
+    for (final text in ['', '.', '0', '-1', '1,5', 'NaN', '1e9']) {
+      await tester.enterText(field, text);
+      await tester.pump();
+      expect(find.textContaining('positive number for Creatinine'), findsOneWidget);
+      expect(find.text('—'), findsNWidgets(3));
+      expect(find.textContaining('ESTIMATED WAITLIST'), findsNothing);
+    }
     await tester.tap(find.text('Orig MELD'));
     await tester.pumpAndSettle();
-
-    // Field should safely restore the valid fallback value rather than staying "."
-    expect(find.text('.'), findsNothing);
-    expect(find.widgetWithText(TextFormField, '1.0'), findsWidgets);
+    expect(find.text('1e9'), findsOneWidget);
+    await tester.enterText(field, '0.4');
+    await tester.pump();
+    await tester.tap(find.text('Confirm unusual values'));
+    await tester.pump();
+    expect(find.textContaining('ESTIMATED WAITLIST'), findsOneWidget);
+    await tester.enterText(field, '41');
+    await tester.pump();
+    expect(find.text('Confirm unusual values'), findsOneWidget);
+    await tester.enterText(field, '1.5');
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.textContaining('ESTIMATED WAITLIST'), findsOneWidget);
   });
 
   testWidgets('MMaT benchmark card serves as streamlined link to heatmap without donor hospital entry', (WidgetTester tester) async {
